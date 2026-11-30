@@ -65,3 +65,56 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(url, text)
                 self.assertNotIn("javascript", text)
                 self.assertEqual(calls, [spec.endpoint, "/" + spec.endpoint.split("/")[1] + "/tasks"])
+
+
+    async def test_unfinished_or_failed_tasks_never_return_media_links(self):
+        from nonebot_plugin_acemusic.client import read_song
+
+        preview = {"audio_url": "https://example.org/preview.mp3"}
+        cases = [
+            ({"status": "processing", "success": True, "data": [preview]}, {}, "processing"),
+            ({"success": True, "data": [preview]}, {}, "pending"),
+            ({"success": False, "data": [preview]}, {"finished_at": 1}, "failed"),
+            ({"status": "succeeded", "data": [preview]}, {"status": "failed", "finished_at": 1}, "failed"),
+            ({"status": "succeeded", "state": "processing", "data": [preview]}, {"finished_at": 1}, "processing"),
+        ]
+        for response, outer, state in cases:
+            with self.subTest(state=state):
+                def respond(req):
+                    self.assertEqual(json.loads(req.content), {"id": "original", "action": "retrieve"})
+                    return httpx.Response(200, json={"id": "original", "response": response, **outer})
+                async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+                    text = await read_song(http, "example", "original")
+                self.assertEqual(text, f"任务 original · {state}")
+
+    async def test_partial_group_only_returns_completed_tracks(self):
+        from nonebot_plugin_acemusic.client import read_song
+
+        def respond(req):
+            self.assertEqual(json.loads(req.content), {"id": "original", "action": "retrieve"})
+            return httpx.Response(200, json={"id": "original", "response": {
+                "status": "partial_failed", "success": False, "data": [
+                    {"status": "succeeded", "audio_url": "https://example.org/succeeded.mp3"},
+                    {"status": "failed", "audio_url": "https://example.org/failed.mp3"},
+                    {"status": "pending", "audio_url": "https://example.org/preview.mp3"},
+                ],
+            }})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+            text = await read_song(http, "example", "original")
+        self.assertIn("partial_failed", text)
+        self.assertIn("https://example.org/succeeded.mp3", text)
+        self.assertNotIn("https://example.org/failed.mp3", text)
+        self.assertNotIn("https://example.org/preview.mp3", text)
+
+
+    async def test_nested_seedance_processing_does_not_send_video(self):
+        from nonebot_plugin_acemusic.client import read_song
+
+        def respond(req):
+            self.assertEqual(req.url.path, "/seedance/tasks")
+            return httpx.Response(200, json={"id": "original", "response": {"success": True, "data": {
+                "status": "processing", "content": {"video_url": "https://example.org/preview.mp4"},
+            }}})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+            text = await read_song(http, "example", "original", "seedance")
+        self.assertEqual(text, "任务 original · processing")

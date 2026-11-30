@@ -60,6 +60,39 @@ def https_url(value) -> bool:
         return False
 
 
+PENDING_STATES = {
+    "accepted", "created", "in_progress", "pending", "processing", "queued", "running",
+    "streaming", "submission_unknown", "submitted",
+}
+FAILED_STATES = {"canceled", "cancelled", "error", "failed", "rejected"}
+COMPLETED_STATES = {"complete", "completed", "finished", "succeeded", "success"}
+
+
+def reported_states(record: dict) -> list[str]:
+    values = (record.get("status"), record.get("state"))
+    return [value.strip().lower() for value in values if isinstance(value, str) and value.strip()]
+
+
+def terminal_state(result: dict, inner: dict, data: dict) -> tuple[str, bool]:
+    states = [state for record in (inner, data, result) for state in reported_states(record)]
+    failure = next((state for state in states if state in FAILED_STATES), None)
+    if failure:
+        return failure, False
+    pending = next((state for state in states if state in PENDING_STATES), None)
+    if pending:
+        return pending, False
+    if "partial_failed" in states:
+        return "partial_failed", True
+    if any(record.get("error") or record.get("success") is False for record in (result, inner, data)):
+        return "failed", False
+    completed = next((state for state in states if state in COMPLETED_STATES), None)
+    if completed:
+        return completed, True
+    if not states and result.get("finished_at") is not None:
+        return "completed", True
+    return states[0] if states else "pending", False
+
+
 async def read_song(client: httpx.AsyncClient, token: str, task_id: str, service: str = "acemusic") -> str:
     spec = SERVICES[service]
     prefix = spec.endpoint.split("/")[1]
@@ -67,31 +100,28 @@ async def read_song(client: httpx.AsyncClient, token: str, task_id: str, service
     inner = result.get("response") or {}
     if result.get("id") != task_id or not isinstance(inner, dict) or inner.get("task_id") not in (None, task_id):
         raise ValueError("Task identity mismatch")
+
     data = inner.get("data")
-    state = inner.get("status") or inner.get("state") or result.get("state") or result.get("status")
+    nested = data if service == "seedance" and isinstance(data, dict) else {}
+    state, terminal = terminal_state(result, inner, nested)
+    summary = f"任务 {task_id} · {state}"
+    if not terminal:
+        return summary
+
     if service == "kling":
         rows = [inner]
     elif service == "seedance" and isinstance(data, dict):
         rows = [data.get("content")]
-        state = state or data.get("status")
     else:
         rows = data if isinstance(data, list) else []
+
     links = []
-    row_states = set()
     for row in rows:
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or row.get("success") is False or row.get("error"):
             continue
-        row_state = row.get("status") or row.get("state")
-        if isinstance(row_state, str):
-            row_states.add(row_state)
+        if any(state in PENDING_STATES or state in FAILED_STATES for state in reported_states(row)):
+            continue
         url = row.get(spec.result_key)
         if https_url(url):
             links.append(f'{row.get("title") or spec.label}：{url}')
-    if not state:
-        if inner.get("success") is False or inner.get("error"):
-            state = "failed"
-        elif row_states:
-            state = ", ".join(sorted(row_states))
-        else:
-            state = "completed" if result.get("finished_at") or links or inner.get("success") is True else "pending"
-    return "\n".join([f"任务 {task_id} · {state}", *links])
+    return "\n".join([summary, *links])
