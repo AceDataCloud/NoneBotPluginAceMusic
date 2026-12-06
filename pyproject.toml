@@ -1,12 +1,12 @@
 [build-system]
-requires = ["hatchling>=1.26,<2"]
+requires = ["hatchling>=1.26,<2", "hatch-fancy-pypi-readme>=24,<26"]
 build-backend = "hatchling.build"
 
 [project]
 name = "nonebot-plugin-acemusic"
 version = "0.2.2"
 description = "在 NoneBot 2 的 OneBot V11 私聊中创作音乐、图片、视频并查询原任务"
-readme = "README.md"
+dynamic = ["readme"]
 requires-python = ">=3.10"
 license = "MIT"
 authors = [{name = "Ace Data Cloud Dev", email = "dev@acedata.cloud"}]
@@ -19,3 +19,15 @@ Issues = "https://github.com/AceDataCloud/NoneBotPluginAceMusic/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["nonebot_plugin_acemusic"]
+
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+fragments = [{ path = "README.md" }]
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '(\]\(https://(?:platform|studio|docs)\.acedata\.cloud(?=[/?#)])(?!/(?:api|openapi)/)[^)\s#]*?[?&])utm_source=[^&#)\s]*(?:&utm_(?:source|medium|campaign|content|term)=[^&#)\s]*)*(?=[&#)])'
+replacement = '\1utm_source=pypi&utm_medium=referral&utm_campaign=evergreen'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '(\]\(https://(?:platform|studio|docs)\.acedata\.cloud(?=[/?#)])(?!/(?:api|openapi)/)[^?#)\s]*)(?=\))'
+replacement = '\1?utm_source=pypi&utm_medium=referral&utm_campaign=evergreen'
